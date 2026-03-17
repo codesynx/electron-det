@@ -1,0 +1,16 @@
+{
+  "name": "@det/native",
+  "version": "1.0.0",
+  "private": true,
+  "main": "src/index.js",
+  "scripts": {
+    "install": "node scripts/build.js",
+    "build": "node scripts/build.js"
+  },
+  "dependencies": {
+    "node-addon-api": "^7.1"
+  },
+  "devDependencies": {
+    "node-gyp": "^10.0"
+  }
+}

@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Overlay</title>
+    <style>
+      * { margin: 0; padding: 0; box-sizing: border-box; }
+      html, body {
+        width: 100vw;
+        height: 100vh;
+        overflow: hidden;
+        background: transparent;
+        -webkit-app-region: no-drag;
+        user-select: none;
+      }
+      #overlay-text {
+        position: absolute;
+        top: 50%;
+        left: 50%;
+        transform: translate(-50%, -50%);
+        text-align: center;
+        white-space: pre-wrap;
+        word-wrap: break-word;
+        max-width: 90vw;
+        /* Default styling — overridden by settings */
+        font-size: 48px;
+        font-family: Arial, sans-serif;
+        color: #ffffff;
+        opacity: 1;
+        /* Text shadow for readability on any background */
+        text-shadow:
+          2px 2px 4px rgba(0,0,0,0.8),
+          -1px -1px 2px rgba(0,0,0,0.6);
+      }
+    </style>
+  </head>
+  <body>
+    <div id="overlay-text"></div>
+    <script>
+      const el = document.getElementById("overlay-text");
+
+      // Listen for IPC messages from main process
+      if (window.electronAPI) {
+        window.electronAPI.onOverlayText((text) => {
+          el.textContent = text;
+        });
+
+        window.electronAPI.onOverlaySettings((settings) => {
+          if (settings.fontSize) el.style.fontSize = settings.fontSize + "px";
+          if (settings.fontFamily) el.style.fontFamily = settings.fontFamily;
+          if (settings.color) el.style.color = settings.color;
+          if (settings.opacity !== undefined) el.style.opacity = String(settings.opacity);
+          // Support legacy Python field names
+          if (settings.font_size) el.style.fontSize = settings.font_size + "px";
+          if (settings.font_family) el.style.fontFamily = settings.font_family;
+          if (settings.font_color) el.style.color = settings.font_color;
+          if (settings.text_opacity !== undefined) el.style.opacity = String(settings.text_opacity);
+        });
+
+        window.electronAPI.onOverlayClear(() => {
+          el.textContent = "";
+        });
+      }
+    </script>
+  </body>
+</html>

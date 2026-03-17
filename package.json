@@ -1,0 +1,21 @@
+{
+  "name": "det-electron",
+  "version": "1.0.0",
+  "private": true,
+  "workspaces": [
+    "packages/shared",
+    "packages/server",
+    "packages/sender",
+    "packages/receiver",
+    "packages/native"
+  ],
+  "scripts": {
+    "server": "npm run start -w packages/server",
+    "sender": "npm run start -w packages/sender",
+    "receiver": "npm run start -w packages/receiver",
+    "build:shared": "npm run build -w packages/shared",
+    "build:server": "npm run build -w packages/server",
+    "build:sender": "npm run package -w packages/sender",
+    "build:receiver": "npm run package -w packages/receiver"
+  }
+}
