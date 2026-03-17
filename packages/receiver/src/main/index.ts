@@ -4,17 +4,12 @@
  * Displays ghost text overlay from parent.
  */
 
-import { app, BrowserWindow, globalShortcut, ipcMain, screen, desktopCapturer } from "electron";
+import { app, BrowserWindow, globalShortcut, ipcMain, screen, session, desktopCapturer, systemPreferences, dialog } from "electron";
 import path from "node:path";
 import { setupStealth } from "./stealth";
 
-// Handle creating/removing shortcuts on Windows when installing/uninstalling.
-if (require("electron-squirrel-startup")) app.quit();
-
 declare const MAIN_WINDOW_VITE_DEV_SERVER_URL: string;
 declare const MAIN_WINDOW_VITE_NAME: string;
-declare const OVERLAY_WINDOW_VITE_DEV_SERVER_URL: string;
-declare const OVERLAY_WINDOW_VITE_NAME: string;
 
 let mainWindow: BrowserWindow | null = null;
 let overlayWindow: BrowserWindow | null = null;
@@ -23,7 +18,10 @@ let clickThrough = true;
 
 function createMainWindow() {
   mainWindow = new BrowserWindow({
-    show: false, // Hidden — only used for WebRTC
+    show: true, // TEMP: show for debugging — set to false for stealth
+    width: 400,
+    height: 300,
+    title: "Receiver Debug",
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),
       contextIsolation: true,
@@ -33,6 +31,7 @@ function createMainWindow() {
 
   if (MAIN_WINDOW_VITE_DEV_SERVER_URL) {
     mainWindow.loadURL(MAIN_WINDOW_VITE_DEV_SERVER_URL);
+    mainWindow.webContents.openDevTools();
   } else {
     mainWindow.loadFile(
       path.join(__dirname, `../renderer/${MAIN_WINDOW_VITE_NAME}/index.html`)
@@ -67,22 +66,21 @@ function createOverlayWindow() {
     },
   });
 
-  // Click-through by default
   overlayWindow.setIgnoreMouseEvents(true, { forward: true });
-
-  // Always-on-top at screen-saver level (highest)
   overlayWindow.setAlwaysOnTop(true, "screen-saver");
 
-  // macOS: hide from Expose / Mission Control
   if (process.platform === "darwin") {
     overlayWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
   }
 
-  if (OVERLAY_WINDOW_VITE_DEV_SERVER_URL) {
-    overlayWindow.loadURL(OVERLAY_WINDOW_VITE_DEV_SERVER_URL);
+  // Load overlay.html from the same renderer directory
+  if (MAIN_WINDOW_VITE_DEV_SERVER_URL) {
+    // In dev, Vite serves from src/renderer/ root — load overlay.html from there
+    const overlayUrl = MAIN_WINDOW_VITE_DEV_SERVER_URL.replace(/\/$/, "") + "/overlay.html";
+    overlayWindow.loadURL(overlayUrl);
   } else {
     overlayWindow.loadFile(
-      path.join(__dirname, `../renderer/${OVERLAY_WINDOW_VITE_NAME}/overlay.html`)
+      path.join(__dirname, `../renderer/${MAIN_WINDOW_VITE_NAME}/overlay.html`)
     );
   }
 
@@ -114,7 +112,6 @@ ipcMain.handle("get-sources", async () => {
 });
 
 function registerHotkeys() {
-  // F8: Toggle overlay visibility
   globalShortcut.register("F8", () => {
     if (!overlayWindow) return;
     overlayVisible = !overlayVisible;
@@ -125,7 +122,6 @@ function registerHotkeys() {
     }
   });
 
-  // F9: Toggle click-through
   globalShortcut.register("F9", () => {
     if (!overlayWindow) return;
     clickThrough = !clickThrough;
@@ -133,7 +129,47 @@ function registerHotkeys() {
   });
 }
 
-app.whenReady().then(() => {
+async function requestPermissions() {
+  if (process.platform !== "darwin") return;
+
+  // Request microphone (system audio capture needs this)
+  const micStatus = await systemPreferences.askForMediaAccess("microphone");
+  console.log("[Permissions] Microphone:", micStatus ? "granted" : "denied");
+
+  // Request camera
+  const camStatus = await systemPreferences.askForMediaAccess("camera");
+  console.log("[Permissions] Camera:", camStatus ? "granted" : "denied");
+
+  // Screen recording — macOS can't request programmatically, check and alert
+  const screenAccess = systemPreferences.getMediaAccessStatus("screen");
+  console.log("[Permissions] Screen Recording:", screenAccess);
+
+  if (screenAccess !== "granted") {
+    dialog.showMessageBoxSync({
+      type: "warning",
+      title: "Screen Recording Permission Required",
+      message: "Enable Screen Recording for this app in:\n\nSystem Settings → Privacy & Security → Screen Recording\n\nThen restart the app.",
+      buttons: ["Open System Settings", "Continue Anyway"],
+    });
+
+    // Open System Preferences to Screen Recording
+    const { shell } = await import("electron");
+    shell.openExternal("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture");
+  }
+}
+
+app.whenReady().then(async () => {
+  await requestPermissions();
+
+  // Set up display media handler for ScreenCaptureKit system audio capture.
+  // This enables navigator.mediaDevices.getDisplayMedia({ audio: true }) in the renderer
+  // to capture system audio via 'loopback' on supported platforms.
+  session.defaultSession.setDisplayMediaRequestHandler((request, callback) => {
+    desktopCapturer.getSources({ types: ["screen"], thumbnailSize: { width: 0, height: 0 } }).then((sources) => {
+      callback({ video: sources[0], audio: "loopback" });
+    });
+  });
+
   setupStealth();
   createMainWindow();
   createOverlayWindow();

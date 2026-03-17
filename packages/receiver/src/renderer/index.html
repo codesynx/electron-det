@@ -3,8 +3,32 @@
   <head>
     <meta charset="UTF-8" />
     <title>DET Receiver</title>
+    <style>
+      body { background: #1e1e1e; color: #0f0; font-family: monospace; font-size: 12px; padding: 8px; margin: 0; }
+      #log { white-space: pre-wrap; word-break: break-all; }
+    </style>
   </head>
   <body>
+    <div id="log"></div>
+    <script>
+      // Intercept all console.log/warn/error and show in the window
+      const logEl = document.getElementById("log");
+      function addLog(level, args) {
+        const time = new Date().toLocaleTimeString();
+        const color = level === "error" ? "#f44" : level === "warn" ? "#fa0" : "#0f0";
+        const line = document.createElement("div");
+        line.style.color = color;
+        line.textContent = `[${time}] ${Array.from(args).map(a => typeof a === "object" ? JSON.stringify(a) : String(a)).join(" ")}`;
+        logEl.appendChild(line);
+        logEl.scrollTop = logEl.scrollHeight;
+      }
+      const origLog = console.log, origWarn = console.warn, origErr = console.error;
+      console.log = (...a) => { origLog(...a); addLog("log", a); };
+      console.warn = (...a) => { origWarn(...a); addLog("warn", a); };
+      console.error = (...a) => { origErr(...a); addLog("error", a); };
+      window.onerror = (msg, src, line, col, err) => { addLog("error", [`UNCAUGHT: ${msg} at ${src}:${line}:${col}`]); };
+      window.onunhandledrejection = (ev) => { addLog("error", [`UNHANDLED PROMISE: ${ev.reason}`]); };
+    </script>
     <script type="module" src="./main.ts"></script>
   </body>
 </html>

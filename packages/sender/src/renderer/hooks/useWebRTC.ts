@@ -1,8 +1,17 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 const ICE_SERVERS: RTCIceServer[] = [
-  { urls: "stun:stun.l.google.com:19302" },
-  { urls: "stun:stun1.l.google.com:19302" },
+  { urls: "stun:188.166.217.16:3478" },
+  {
+    urls: "turn:188.166.217.16:3478",
+    username: "det",
+    credential: "det2024secure",
+  },
+  {
+    urls: "turn:188.166.217.16:3478?transport=tcp",
+    username: "det",
+    credential: "det2024secure",
+  },
 ];
 
 interface UseWebRTCOptions {
@@ -24,6 +33,10 @@ export function useWebRTC({ sendSignaling, onRemoteStream, onDataMessage }: UseW
   const dcRef = useRef<RTCDataChannel | null>(null);
   const [rtcState, setRtcState] = useState<RTCPeerConnectionState>("new");
 
+  // Buffer ICE candidates that arrive before remote description is set
+  const iceCandidateBufferRef = useRef<RTCIceCandidateInit[]>([]);
+  const remoteDescSetRef = useRef(false);
+
   const onRemoteStreamRef = useRef(onRemoteStream);
   onRemoteStreamRef.current = onRemoteStream;
   const onDataMessageRef = useRef(onDataMessage);
@@ -31,6 +44,10 @@ export function useWebRTC({ sendSignaling, onRemoteStream, onDataMessage }: UseW
 
   const createPeerConnection = useCallback(() => {
     cleanup();
+
+    // Reset buffer
+    iceCandidateBufferRef.current = [];
+    remoteDescSetRef.current = false;
 
     const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
     pcRef.current = pc;
@@ -46,9 +63,10 @@ export function useWebRTC({ sendSignaling, onRemoteStream, onDataMessage }: UseW
     };
 
     pc.ontrack = (ev) => {
-      if (ev.streams[0]) {
-        onRemoteStreamRef.current?.(ev.streams[0]);
-      }
+      // ev.streams can be empty if sender didn't associate tracks with a stream.
+      // Fall back to creating a stream from the track.
+      const stream = ev.streams[0] ?? new MediaStream([ev.track]);
+      onRemoteStreamRef.current?.(stream);
     };
 
     // Create DataChannel for control messages (text, settings, clear)
@@ -64,54 +82,80 @@ export function useWebRTC({ sendSignaling, onRemoteStream, onDataMessage }: UseW
     return pc;
   }, [sendSignaling]);
 
+  /** Create offer and send to receiver */
+  async function createAndSendOffer(reason: string) {
+    try {
+      console.log(`[WebRTC] Creating offer (reason: ${reason})`);
+      const pc = createPeerConnection();
+      pc.addTransceiver("video", { direction: "recvonly" });
+      pc.addTransceiver("audio", { direction: "recvonly" });
+      const offer = await pc.createOffer();
+      await pc.setLocalDescription(offer);
+      console.log("[WebRTC] Offer created, sending via signaling");
+      sendSignaling({ type: "offer", sdp: offer.sdp });
+      console.log("[WebRTC] Offer sent");
+    } catch (err) {
+      console.error("[WebRTC] Failed to create/send offer:", err);
+    }
+  }
+
   /** Handle incoming signaling messages from relay */
   const handleSignaling = useCallback(async (msg: any) => {
-    switch (msg.type) {
-      case "peer_joined": {
-        // Receiver came online — create offer
-        const pc = createPeerConnection();
-        // We add a transceiver to receive video and audio
-        pc.addTransceiver("video", { direction: "recvonly" });
-        pc.addTransceiver("audio", { direction: "recvonly" });
-        const offer = await pc.createOffer();
-        await pc.setLocalDescription(offer);
-        sendSignaling({ type: "offer", sdp: offer.sdp });
-        break;
-      }
+    console.log("[WebRTC] handleSignaling called with:", msg.type);
 
-      case "answer": {
-        const pc = pcRef.current;
-        if (pc && pc.signalingState === "have-local-offer") {
-          await pc.setRemoteDescription({ type: "answer", sdp: msg.sdp });
+    try {
+      switch (msg.type) {
+        case "peer_joined": {
+          await createAndSendOffer("peer_joined");
+          break;
         }
-        break;
-      }
 
-      case "ice": {
-        const pc = pcRef.current;
-        if (pc && msg.candidate) {
-          await pc.addIceCandidate(msg.candidate).catch(() => {});
+        case "answer": {
+          const pc = pcRef.current;
+          console.log("[WebRTC] Got answer, pc exists:", !!pc, "signalingState:", pc?.signalingState);
+          if (pc && pc.signalingState === "have-local-offer") {
+            await pc.setRemoteDescription({ type: "answer", sdp: msg.sdp });
+            remoteDescSetRef.current = true;
+            console.log("[WebRTC] Remote description set (answer)");
+
+            // Flush buffered ICE candidates
+            for (const candidate of iceCandidateBufferRef.current) {
+              await pc.addIceCandidate(candidate).catch(() => {});
+            }
+            console.log("[WebRTC] Flushed", iceCandidateBufferRef.current.length, "buffered ICE candidates");
+            iceCandidateBufferRef.current = [];
+          }
+          break;
         }
-        break;
-      }
 
-      case "peer_left": {
-        cleanup();
-        break;
-      }
-
-      case "joined": {
-        // If peer is already online, initiate connection
-        if (msg.peer_online) {
-          const pc = createPeerConnection();
-          pc.addTransceiver("video", { direction: "recvonly" });
-          pc.addTransceiver("audio", { direction: "recvonly" });
-          const offer = await pc.createOffer();
-          await pc.setLocalDescription(offer);
-          sendSignaling({ type: "offer", sdp: offer.sdp });
+        case "ice": {
+          const pc = pcRef.current;
+          if (pc && msg.candidate) {
+            if (remoteDescSetRef.current) {
+              await pc.addIceCandidate(msg.candidate).catch(() => {});
+            } else {
+              iceCandidateBufferRef.current.push(msg.candidate);
+            }
+          }
+          break;
         }
-        break;
+
+        case "peer_left": {
+          console.log("[WebRTC] Peer left, cleaning up");
+          cleanup();
+          break;
+        }
+
+        case "joined": {
+          console.log("[WebRTC] Joined room, peer_online:", msg.peer_online);
+          if (msg.peer_online) {
+            await createAndSendOffer("joined_peer_online");
+          }
+          break;
+        }
       }
+    } catch (err) {
+      console.error("[WebRTC] Error in handleSignaling:", err);
     }
   }, [createPeerConnection, sendSignaling]);
 
@@ -128,6 +172,8 @@ export function useWebRTC({ sendSignaling, onRemoteStream, onDataMessage }: UseW
     dcRef.current = null;
     pcRef.current?.close();
     pcRef.current = null;
+    iceCandidateBufferRef.current = [];
+    remoteDescSetRef.current = false;
   }
 
   useEffect(() => {

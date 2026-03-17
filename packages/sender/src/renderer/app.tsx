@@ -7,7 +7,7 @@ import { ScreenPreview } from "./components/ScreenPreview";
 import { AudioControls } from "./components/AudioControls";
 import { TextEditor } from "./components/TextEditor";
 
-const SERVER_URL = localStorage.getItem("det_server") ?? "ws://localhost:8765";
+const SERVER_URL = localStorage.getItem("det_server") ?? "wss://188.166.217.16:8765";
 const ROOM = localStorage.getItem("det_room") ?? "MYROOM";
 
 function App() {
@@ -18,8 +18,8 @@ function App() {
   const [room, setRoom] = useState(ROOM);
 
   const handleRemoteStream = useCallback((stream: MediaStream) => {
+    console.log("[Sender] Got remote stream, tracks:", stream.getTracks().map(t => `${t.kind}:${t.label}`));
     setRemoteStream(stream);
-    // Extract audio track into a separate stream for independent volume control
     const audioTracks = stream.getAudioTracks();
     if (audioTracks.length > 0) {
       const audio = new MediaStream(audioTracks);
@@ -27,17 +27,26 @@ function App() {
     }
   }, []);
 
+  // Use ref to break circular dependency between useSignaling and useWebRTC
+  const handleSignalingRef = useRef<(msg: any) => void>(() => {});
+
   const { status, send: sendSignaling } = useSignaling({
     serverUrl,
     room,
     role: "sender",
-    onMessage: (msg) => handleSignaling(msg),
+    onMessage: (msg) => {
+      console.log("[Sender] WS message:", msg.type, "handleSignaling set:", handleSignalingRef.current !== (() => {}));
+      handleSignalingRef.current(msg);
+    },
   });
 
   const { handleSignaling, sendData } = useWebRTC({
     sendSignaling,
     onRemoteStream: handleRemoteStream,
   });
+
+  // Keep ref in sync
+  handleSignalingRef.current = handleSignaling;
 
   const handleSendText = useCallback((text: string) => {
     sendData({ type: "text", content: text });

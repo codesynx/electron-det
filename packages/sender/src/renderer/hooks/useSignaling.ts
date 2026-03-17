@@ -66,8 +66,14 @@ export function useSignaling({ serverUrl, room, role, onMessage }: UseSignalingO
   }, [serverUrl, room, role]);
 
   const send = useCallback((data: object) => {
-    if (wsRef.current?.readyState === WebSocket.OPEN) {
-      wsRef.current.send(JSON.stringify(data));
+    const ws = wsRef.current;
+    const isOpen = ws?.readyState === WebSocket.OPEN;
+    console.log("[Signaling] send() called, type:", (data as any).type, "ws exists:", !!ws, "readyState:", ws?.readyState, "OPEN:", isOpen);
+    if (isOpen) {
+      ws!.send(JSON.stringify(data));
+      console.log("[Signaling] Message sent:", (data as any).type);
+    } else {
+      console.error("[Signaling] CANNOT SEND — WebSocket not open!");
     }
   }, []);
 

@@ -4,9 +4,15 @@
  */
 
 import { WebSocketServer, WebSocket } from "ws";
+import { createServer as createHttpsServer } from "node:https";
+import { readFileSync } from "node:fs";
 
 const PORT = parseInt(process.env.PORT ?? "8765", 10);
 const HOST = process.env.HOST ?? "0.0.0.0";
+const TLS_CERT = process.env.TLS_CERT; // path to cert.pem
+const TLS_KEY = process.env.TLS_KEY;   // path to key.pem
+
+const PING_INTERVAL_MS = 30_000;
 
 type Role = "sender" | "receiver";
 interface Room {
@@ -26,19 +32,52 @@ function otherRole(role: Role): Role {
   return role === "sender" ? "receiver" : "sender";
 }
 
-const wss = new WebSocketServer({
-  host: HOST,
-  port: PORT,
-  maxPayload: 512 * 1024,
-});
+// --- TLS support ---
+let wss: WebSocketServer;
 
-wss.on("listening", () => {
-  console.log(`[Relay] listening on ws://${HOST}:${PORT}`);
+if (TLS_CERT && TLS_KEY) {
+  const httpsServer = createHttpsServer({
+    cert: readFileSync(TLS_CERT),
+    key: readFileSync(TLS_KEY),
+  });
+  wss = new WebSocketServer({ server: httpsServer, maxPayload: 512 * 1024 });
+  httpsServer.listen(PORT, HOST, () => {
+    console.log(`[Relay] listening on wss://${HOST}:${PORT}`);
+  });
+} else {
+  wss = new WebSocketServer({ host: HOST, port: PORT, maxPayload: 512 * 1024 });
+  wss.on("listening", () => {
+    console.log(`[Relay] listening on ws://${HOST}:${PORT} (no TLS — set TLS_CERT and TLS_KEY for wss://)`);
+  });
+}
+
+// --- Keepalive: ping all clients every 30s ---
+const aliveSet = new WeakSet<WebSocket>();
+
+const pingInterval = setInterval(() => {
+  for (const client of wss.clients) {
+    if (!aliveSet.has(client)) {
+      client.terminate();
+      continue;
+    }
+    aliveSet.delete(client);
+    client.ping();
+  }
+}, PING_INTERVAL_MS);
+
+wss.on("close", () => {
+  clearInterval(pingInterval);
 });
 
 wss.on("connection", (ws) => {
   let role: Role | null = null;
   let roomCode: string | null = null;
+
+  // Keepalive
+  aliveSet.add(ws);
+  ws.on("pong", () => {
+    aliveSet.add(ws);
+  });
 
   // First message must be join
   const joinTimeout = setTimeout(() => {
